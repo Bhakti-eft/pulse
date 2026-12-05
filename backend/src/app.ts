@@ -139,9 +139,14 @@ export function createApp({ db, now = () => Date.now(), isProd = process.env.NOD
 
     const result = verifyTx();
     if ('error' in result && result.status) {
+      console.log(`[AUTH] OTP verify failed for ${phone}: ${result.error}`);
       res.status(result.status).json({ error: result.error });
       return;
     }
+
+    console.log(
+      `[AUTH] OTP verified for ${result.user.phone} -> logged in | balance=₹${result.user.balance}`
+    );
 
     res.json({
       token: result.token,
@@ -164,6 +169,7 @@ export function createApp({ db, now = () => Date.now(), isProd = process.env.NOD
 
   // GET /wallet (authenticated)
   app.get('/wallet', requireAuth, (req: AuthenticatedRequest, res) => {
+    console.log(`[WALLET] GET /wallet for ${req.user!.phone} -> balance=₹${req.user!.balance}`);
     res.json({
       balance: req.user!.balance,
       currency: 'INR',
@@ -179,6 +185,7 @@ export function createApp({ db, now = () => Date.now(), isProd = process.env.NOD
       return;
     }
 
+    const prevBalance = req.user!.balance;
     const topupTx = db.transaction(() => {
       db.prepare('UPDATE users SET balance = balance + ? WHERE id = ?').run(amount, req.user!.id);
       const updated = db.prepare('SELECT balance FROM users WHERE id = ?').get(req.user!.id) as { balance: number };
@@ -186,6 +193,9 @@ export function createApp({ db, now = () => Date.now(), isProd = process.env.NOD
     });
 
     const balance = topupTx();
+    console.log(
+      `[WALLET] Top-up +₹${amount} for ${req.user!.phone} -> balance: ₹${prevBalance} -> ₹${balance}`
+    );
     res.json({
       credited: amount,
       balance,
@@ -310,10 +320,14 @@ export function createApp({ db, now = () => Date.now(), isProd = process.env.NOD
 
     const result = startCallTx();
     if ('error' in result) {
+      console.log(`[CALL] Start call rejected for ${req.user!.phone}: ${result.error}`);
       res.status(result.statusCode).json({ error: result.error });
       return;
     }
 
+    console.log(
+      `[CALL] ${result.statusCode === 201 ? 'Started' : 'Returned existing'} call ${result.payload.call_id} (${req.user!.phone} -> ${result.payload.listener_name}) | billed_min=${result.payload.billed_minutes} | balance=₹${result.payload.balance}`
+    );
     res.status(result.statusCode).json(result.payload);
   });
 
@@ -407,11 +421,16 @@ export function createApp({ db, now = () => Date.now(), isProd = process.env.NOD
 
     const result = heartbeatTx();
     if ('error' in result) {
+      console.log(`[HEARTBEAT] Failed for call ${callId}: ${result.error}`);
       res.status(result.statusCode).json({ error: result.error });
       return;
     }
 
-    res.status(result.statusCode).json(result.payload);
+    const p = result.payload;
+    console.log(
+      `[HEARTBEAT] call=${p.call_id} | elapsed=${p.elapsed_seconds}s | billed_min=${p.billed_minutes} | total_charged=₹${p.total_charged} | balance=₹${p.balance} | status=${p.status}${p.end_reason ? ` (${p.end_reason})` : ''}`
+    );
+    res.status(result.statusCode).json(p);
   });
 
   // POST /calls/:id/end
@@ -468,11 +487,16 @@ export function createApp({ db, now = () => Date.now(), isProd = process.env.NOD
 
     const result = endTx();
     if ('error' in result) {
+      console.log(`[CALL] End call failed for ${callId}: ${result.error}`);
       res.status(result.statusCode).json({ error: result.error });
       return;
     }
 
-    res.status(result.statusCode).json(result.payload);
+    const p = result.payload;
+    console.log(
+      `[CALL] Ended call ${p.call_id} (${p.end_reason}) | elapsed=${p.elapsed_seconds}s | total_charged=₹${p.total_charged} | balance=₹${p.balance}`
+    );
+    res.status(result.statusCode).json(p);
   });
 
   return app;

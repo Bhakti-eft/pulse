@@ -47,11 +47,19 @@ export default function App() {
 
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [logs, setLogs] = useState<string[]>([]);
 
   // Ref guard prevents rapid double-taps from launching two startCall requests
   const startingCallRef = useRef(false);
 
   const cleanBaseUrl = baseUrl.trim().replace(/\/+$/, '');
+
+  const addLog = (message: string) => {
+    const time = new Date().toLocaleTimeString();
+    const entry = `[${time}] ${message}`;
+    console.log(`[PULSE] ${entry}`);
+    setLogs((prev) => [entry, ...prev].slice(0, 20));
+  };
 
   const loadHomeData = async (authToken: string) => {
     const [walletData, listenerData] = await Promise.all([
@@ -60,17 +68,22 @@ export default function App() {
     ]);
     setBalance(walletData.balance);
     setListeners(listenerData.listeners);
+    addLog(`Wallet loaded: balance = ₹${walletData.balance}`);
   };
 
   const handleRequestOtp = async () => {
     setErrorMsg(null);
     setLoading(true);
+    addLog(`Requesting OTP for ${phone.trim()}...`);
     try {
       const res = await requestOtp(cleanBaseUrl, phone.trim());
       setOtpRequested(true);
       setDevOtp(res.dev_otp ?? null);
+      addLog(`OTP sent${res.dev_otp ? ` (dev_otp: ${res.dev_otp})` : ''}`);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to request OTP');
+      const msg = err instanceof Error ? err.message : 'Failed to request OTP';
+      setErrorMsg(msg);
+      addLog(`OTP request failed: ${msg}`);
     } finally {
       setLoading(false);
     }
@@ -79,13 +92,17 @@ export default function App() {
   const handleVerifyOtp = async () => {
     setErrorMsg(null);
     setLoading(true);
+    addLog(`Verifying OTP for ${phone.trim()}...`);
     try {
       const res = await verifyOtp(cleanBaseUrl, phone.trim(), otpCode.trim());
       setToken(res.token);
       setBalance(res.user.balance);
+      addLog(`Logged in as ${res.user.phone} | initial balance = ₹${res.user.balance}`);
       await loadHomeData(res.token);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to verify OTP');
+      const msg = err instanceof Error ? err.message : 'Failed to verify OTP';
+      setErrorMsg(msg);
+      addLog(`OTP verify failed: ${msg}`);
     } finally {
       setLoading(false);
     }
@@ -98,8 +115,11 @@ export default function App() {
     try {
       const res = await topUpWallet(cleanBaseUrl, token, amount);
       setBalance(res.balance);
+      addLog(`Top-up +₹${amount} -> new balance = ₹${res.balance}`);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Top-up failed');
+      const msg = err instanceof Error ? err.message : 'Top-up failed';
+      setErrorMsg(msg);
+      addLog(`Top-up failed: ${msg}`);
     } finally {
       setLoading(false);
     }
@@ -110,6 +130,7 @@ export default function App() {
     startingCallRef.current = true;
     setErrorMsg(null);
     setLoading(true);
+    addLog(`Starting call to ${listener.name}...`);
     try {
       const idempotencyKey = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       const callState = await startCall(cleanBaseUrl, token, listener.id, idempotencyKey);
@@ -117,8 +138,13 @@ export default function App() {
       setDisplaySeconds(callState.elapsed_seconds);
       setEndedCall(null);
       setActiveCall(callState);
+      addLog(
+        `Call connected (${listener.name}) | min ${callState.billed_minutes} billed | balance = ₹${callState.balance}`
+      );
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Could not start call');
+      const msg = err instanceof Error ? err.message : 'Could not start call';
+      setErrorMsg(msg);
+      addLog(`Start call error: ${msg}`);
     } finally {
       startingCallRef.current = false;
       setLoading(false);
@@ -134,8 +160,13 @@ export default function App() {
       setBalance(finalState.balance);
       setActiveCall(null);
       setEndedCall(finalState);
+      addLog(
+        `Call ended (${finalState.end_reason}) | total = ₹${finalState.total_charged} | balance = ₹${finalState.balance}`
+      );
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Could not end call');
+      const msg = err instanceof Error ? err.message : 'Could not end call';
+      setErrorMsg(msg);
+      addLog(`End call error: ${msg}`);
     } finally {
       setLoading(false);
     }
@@ -154,6 +185,9 @@ export default function App() {
         const hb = await sendHeartbeat(cleanBaseUrl, token, activeCall.call_id);
         setBalance(hb.balance);
         setDisplaySeconds(hb.elapsed_seconds);
+        addLog(
+          `Heartbeat: ${hb.elapsed_seconds}s | min ${hb.billed_minutes} (₹${hb.total_charged}) | balance = ₹${hb.balance} | ${hb.status}${hb.end_reason ? ` (${hb.end_reason})` : ''}`
+        );
         if (hb.status === 'ended') {
           setActiveCall(null);
           setEndedCall({ ...hb, listener_name: activeCall.listener_name });
@@ -163,7 +197,9 @@ export default function App() {
           );
         }
       } catch (err) {
-        setErrorMsg(err instanceof Error ? err.message : 'Heartbeat failed');
+        const msg = err instanceof Error ? err.message : 'Heartbeat failed';
+        setErrorMsg(msg);
+        addLog(`Heartbeat error: ${msg}`);
       }
     }, 15_000);
 
@@ -300,7 +336,9 @@ export default function App() {
             </View>
 
             <Text style={styles.hintCenter}>
-              Sending server heartbeat every 15s. Call auto-ends at ₹0.
+              {activeCall.balance === 0
+                ? 'Balance is ₹0 — call will auto-end when this paid minute finishes.'
+                : 'Sending server heartbeat every 15s. Call auto-ends when balance hits ₹0.'}
             </Text>
 
             <TouchableOpacity
@@ -397,6 +435,22 @@ export default function App() {
         )}
 
         {loading ? <ActivityIndicator style={{ marginTop: 12 }} size="small" color="#2563eb" /> : null}
+
+        {logs.length > 0 ? (
+          <View style={styles.logCard}>
+            <View style={styles.rowBetween}>
+              <Text style={styles.logTitle}>Live Activity Log</Text>
+              <TouchableOpacity onPress={() => setLogs([])}>
+                <Text style={styles.linkText}>Clear</Text>
+              </TouchableOpacity>
+            </View>
+            {logs.map((entry, idx) => (
+              <Text key={`${idx}-${entry}`} style={styles.logLine}>
+                {entry}
+              </Text>
+            ))}
+          </View>
+        ) : null}
       </ScrollView>
     </SafeAreaView>
   );
@@ -505,4 +559,13 @@ const styles = StyleSheet.create({
   statLabel: { fontSize: 12, color: '#64748b' },
   statValue: { fontSize: 16, fontWeight: '700', color: '#0f172a', marginTop: 2 },
   endedReason: { fontSize: 14, color: '#334155', marginBottom: 12 },
+  logCard: {
+    backgroundColor: '#0f172a',
+    borderRadius: 12,
+    padding: 14,
+    marginTop: 4,
+    marginBottom: 24,
+  },
+  logTitle: { color: '#e2e8f0', fontWeight: '700', fontSize: 13, marginBottom: 8 },
+  logLine: { color: '#94a3b8', fontSize: 11, fontFamily: 'monospace', marginBottom: 4 },
 });
